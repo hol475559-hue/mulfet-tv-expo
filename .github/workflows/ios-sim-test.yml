@@ -47,6 +47,11 @@ jobs:
       - name: Install packages
         run: npm install --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps
 
+      - name: Align native packages with Expo SDK 58
+        run: |
+          npx expo install --fix
+          npx expo install --check
+
       - name: Write build-time settings
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}

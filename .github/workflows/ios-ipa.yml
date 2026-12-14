@@ -8,7 +8,7 @@ on:
       runner:
         description: GitHub-hosted macOS runner label
         type: string
-        default: macos-26
+        default: xcode-27
       swift5_pods:
         description: Compile the CocoaPods libraries in Swift 5 mode (for Xcode versions older than the Expo SDK expects)
         type: boolean
@@ -18,12 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}-${{ inputs.swift5_pods || false }}
+  group: ios-ipa-${{ github.ref }}-${{ inputs.runner || 'xcode-27' }}-${{ inputs.swift5_pods || false }}
   cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 90
     env:
       CI: "1"
@@ -52,6 +52,16 @@ jobs:
 
       - name: Install packages
         run: npm install --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps
+
+      # Expo Go ships its own native React Native, so the Replit project runs there even
+      # though it pins react-native 0.88.0. A standalone app needs the native versions
+      # that match Expo SDK 58 (react-native 0.88.0 lacks RCTStatusBarAppearance, which
+      # expo-modules-core needs, and the app is killed at launch).
+      - name: Align native packages with Expo SDK 58
+        run: |
+          npx expo install --fix
+          npx expo install --check
+          node -p "'react-native ' + require('react-native/package.json').version + ', expo ' + require('expo/package.json').version"
 
       - name: Write build-time settings
         env:
@@ -119,6 +129,7 @@ jobs:
           cp -R "$app" build/ipa/Payload/
           (cd build/ipa && zip -qry ../MulfetTV.ipa Payload)
           unzip -tq build/MulfetTV.ipa
+          python3 -I .github/scripts/check-ipa-symbols.py build/MulfetTV.ipa
           ls -lh build/MulfetTV.ipa
           shasum -a 256 build/MulfetTV.ipa
 
