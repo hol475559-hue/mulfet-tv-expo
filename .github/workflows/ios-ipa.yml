@@ -9,12 +9,16 @@ on:
         description: GitHub-hosted macOS runner label
         type: string
         default: macos-26
+      swift5_pods:
+        description: Compile the CocoaPods libraries in Swift 5 mode (for Xcode versions older than the Expo SDK expects)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
+  group: ios-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}-${{ inputs.swift5_pods || false }}
   cancel-in-progress: true
 
 jobs:
@@ -62,6 +66,20 @@ jobs:
 
       - name: Generate the iOS project
         run: npx expo prebuild --platform ios --no-install
+
+      - name: Compile CocoaPods libraries in Swift 5 mode
+        if: ${{ inputs.swift5_pods }}
+        working-directory: ios
+        run: |
+          ruby -e '
+            path = "Podfile"
+            text = File.read(path)
+            hook = "post_install do |installer|"
+            abort("No post_install hook in Podfile") unless text.include?(hook)
+            text.sub!(hook, hook + "\n    installer.pods_project.targets.each { |t| t.build_configurations.each { |c| c.build_settings[\"SWIFT_VERSION\"] = \"5.0\" } }\n")
+            File.write(path, text)
+          '
+          grep -n -A2 "post_install do" Podfile
 
       - name: Install CocoaPods
         working-directory: ios
