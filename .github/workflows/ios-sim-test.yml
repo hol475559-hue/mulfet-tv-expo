@@ -1,0 +1,149 @@
+name: mulfet Tv iOS simulator smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: GitHub-hosted macOS runner label
+        type: string
+        default: xcode-27
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-sim-test-${{ github.ref }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 75
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+      IOS_BUNDLE_ID: com.mulfet.mulfettv
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Select newest stable Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)"
+          if [ -n "$xcode" ]; then
+            echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="$xcode/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Make the project standalone (build machine only)
+        run: node .github/scripts/prepare-standalone.js
+
+      - name: Install packages
+        run: npm install --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Write build-time settings
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          umask 077
+          if [ -n "$TMDB_API_KEY" ]; then
+            printf 'EXPO_PUBLIC_TMDB_API_KEY=%s\n' "$TMDB_API_KEY" > .env
+          fi
+
+      - name: Generate the iOS project
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Pick and boot an iPhone simulator
+        run: |
+          udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          picked = None
+          for runtime in sorted(devices):
+              if "iOS" not in runtime:
+                  continue
+              for d in devices[runtime]:
+                  if d["name"].startswith("iPhone"):
+                      picked = (runtime, d["udid"], d["name"])
+          print(picked[1])
+          print("Simulator:", picked, file=sys.stderr)
+          ')"
+          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Build the app for the simulator (Release)
+        run: |
+          workspace="$(ls -d ios/*.xcworkspace | head -1)"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          mkdir -p build
+          if ! xcodebuild \
+            -workspace "$workspace" \
+            -scheme "$scheme" \
+            -configuration Release \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            build > build/xcodebuild-sim.log 2>&1; then
+            grep -nE 'error:|BUILD FAILED' build/xcodebuild-sim.log | head -60 || true
+            tail -80 build/xcodebuild-sim.log
+            exit 1
+          fi
+          tail -3 build/xcodebuild-sim.log
+
+      - name: Launch the app and record what happens
+        run: |
+          app="$(find build/sim/Build/Products -maxdepth 2 -name '*.app' -path '*iphonesimulator*' | head -1)"
+          bid="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+          echo "App: $app ($bid)"
+          mkdir -p build/smoke
+          xcrun simctl install "$SIM_UDID" "$app"
+          xcrun simctl spawn "$SIM_UDID" log stream --style compact --level debug \
+            --predicate 'process == "mulfetTv" OR process == "ReportCrash"' > build/smoke/os-log.txt 2>&1 &
+          logpid=$!
+          sleep 3
+          xcrun simctl launch --console-pty "$SIM_UDID" "$bid" > build/smoke/console.txt 2>&1 &
+          sleep 40
+          xcrun simctl io "$SIM_UDID" screenshot build/smoke/1-home.png || true
+          xcrun simctl openurl "$SIM_UDID" "mulfet-tv://title/movie-550" || true
+          sleep 20
+          xcrun simctl io "$SIM_UDID" screenshot build/smoke/2-title.png || true
+          xcrun simctl openurl "$SIM_UDID" "mulfet-tv://watch/movie-550?type=movie&tmdb=550" || true
+          sleep 30
+          xcrun simctl io "$SIM_UDID" screenshot build/smoke/3-player.png || true
+          if xcrun simctl spawn "$SIM_UDID" launchctl list | grep -q "$bid"; then
+            echo "RESULT: app still running"
+          else
+            echo "RESULT: APP IS NOT RUNNING (crashed or exited)"
+          fi
+          kill $logpid || true
+          cp ~/Library/Logs/DiagnosticReports/*mulfet* build/smoke/ 2>/dev/null || true
+          echo "===== console ====="
+          tail -60 build/smoke/console.txt || true
+          echo "===== errors in os log ====="
+          grep -iE 'fatal|exception|error|crash|terminat|abort|unhandled|invariant|not found|could not' build/smoke/os-log.txt | head -120 || true
+          echo "===== crash reports ====="
+          for f in build/smoke/*.ips; do [ -f "$f" ] && { echo "--- $f"; head -c 6000 "$f"; echo; }; done
+
+      - name: Upload test evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-smoke
+          path: build/smoke
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove build-time settings
+        if: ${{ always() }}
+        run: rm -f .env
