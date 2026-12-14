@@ -80,6 +80,10 @@ jobs:
             File.write(path, text)
           '
           grep -n -A2 "post_install do" Podfile
+          # expo-modules-jsi builds its own Swift package (Swift 6 mode) in a script phase.
+          jsi=../node_modules/expo-modules-jsi/apple/Package.swift
+          perl -pi -e 's/swiftLanguageModes: \[\.v6\]/swiftLanguageModes: [.v5]/' "$jsi"
+          grep -n "swiftLanguageModes" "$jsi"
 
       - name: Install CocoaPods
         working-directory: ios
