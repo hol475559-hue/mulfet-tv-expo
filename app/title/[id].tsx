@@ -217,6 +217,39 @@ export default function TitleDetailScreen() {
   const totalEpisodes = Math.max(episodesToShow.length, 1);
   const secondaryTitle = getMediaSecondaryTitle(item);
 
+  // Plays the title from VidRift (app/watch/[id].tsx).
+  const handleWatch = (season?: number, episode?: number) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    router.push({
+      pathname: '/watch/[id]',
+      params:
+        item.mediaType === 'tv'
+          ? {
+              id: item.id,
+              type: item.mediaType,
+              tmdb: String(item.tmdbId),
+              s: String(season ?? selectedSeasonNum),
+              e: String(episode ?? 1),
+              total: String(totalEpisodes),
+            }
+          : { id: item.id, type: item.mediaType, tmdb: String(item.tmdbId) },
+    });
+  };
+  const nextEpisodeNumber =
+    (
+      episodesToShow.find(
+        (ep) => !progress?.watchedEpisodes?.includes(`S${selectedSeasonNum}E${ep.number}`)
+      ) ?? episodesToShow[0]
+    )?.number ?? 1;
+  const watchLabel =
+    item.mediaType === 'tv'
+      ? isRTL
+        ? `مشاهدة · الموسم ${selectedSeasonNum} الحلقة ${nextEpisodeNumber}`
+        : `Watch S${selectedSeasonNum} E${nextEpisodeNumber}`
+      : isRTL
+        ? 'مشاهدة الآن'
+        : 'Watch now';
+
   const handlePlayTrailer = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     await WebBrowser.openBrowserAsync(item.trailerUrl).catch(() => {});
@@ -501,6 +534,25 @@ export default function TitleDetailScreen() {
               </View>
             ))}
           </View>
+
+          {/* Watch (VidRift) */}
+          <Pressable
+            testID="detail-watch-btn"
+            onPress={() => handleWatch(selectedSeasonNum, nextEpisodeNumber)}
+            style={({ pressed }) => [
+              styles.playCta,
+              {
+                flexDirection: rowDir,
+                backgroundColor: colors.foreground,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <Feather name="play" size={18} color={colors.background} />
+            <Text style={[styles.playCtaText, { color: colors.background }]}>
+              {watchLabel}
+            </Text>
+          </Pressable>
 
           {/* Primary Trailer CTA */}
           {item.trailerUrl ? (
@@ -821,6 +873,20 @@ export default function TitleDetailScreen() {
                               {ep.number}
                             </Text>
                           </View>
+                          <Pressable
+                            testID={`episode-play-${epKey}`}
+                            onPress={() => handleWatch(selectedSeasonNum, ep.number)}
+                            style={styles.epPlayBtn}
+                          >
+                            <View
+                              style={[
+                                styles.epPlayCircle,
+                                { backgroundColor: colors.overlay, borderColor: colors.whiteSoft },
+                              ]}
+                            >
+                              <Feather name="play" size={13} color={colors.foreground} />
+                            </View>
+                          </Pressable>
                         </View>
                         <View style={[styles.epInfo, { alignItems: alignEdge }]}>
                           <Text
@@ -1195,6 +1261,23 @@ const styles = StyleSheet.create({
   epNumText: {
     fontSize: 10,
     fontFamily: 'Inter_700Bold',
+  },
+  epPlayBtn: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  epPlayCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   epCheck: {
     width: 30,
